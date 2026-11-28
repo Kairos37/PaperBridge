@@ -85,7 +85,7 @@ function addMarker(shell, item, regions, choose, selected) {
     const shape = document.createElement("div");
     shape.className = "review-pdf-shape";
     shape.classList.toggle("active", item.id === selected);
-    shape.classList.toggle("handled", item.status === "resolved" || item.status === "rejected");
+    shape.classList.toggle("handled", item.status === "rejected");
     const percent = (number, size) => (100 * number / size).toFixed(3) + "%";
     shape.style.left = percent(Math.min(viewport.width - 2, Math.max(0, x1)), viewport.width);
     shape.style.top = percent(Math.min(viewport.height - 2, Math.max(0, y1)), viewport.height);
@@ -121,6 +121,7 @@ export async function renderReviewMarks(root, items, { revision, forward, select
   if (!revision || !shells.size) return;
   const pending = [];
   for (const item of items) {
+    if (item.status === "resolved") continue;
     if (item.pdf?.version === revision && item.pdf.regions?.length && shells.has(item.pdf.page)) {
       addMarker(shells.get(item.pdf.page), item, item.pdf.regions, choose, selected);
     } else if (item.anchor) pending.push(item);

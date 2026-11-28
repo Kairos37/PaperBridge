@@ -146,6 +146,28 @@ test("review export and import preserve a real SyncTeX round after source change
     assert.match(checklist, /已处理/);
     assert.match(checklist, /chapters\/method\.tex:5/);
     assert.match(checklist, /已澄清时间参考/);
+
+    const other = await post("/api/reviews/events", { kind: "create", text: "保留这条独立批注。" });
+    const lateReply = annotate(pdf, page, {
+      Subtype: name("Text"), Rect: rectangle, NM: str("late-reply"), IRT: parentAnnotation, Contents: str("Late reply")
+    });
+    annotate(pdf, page, {
+      Subtype: name("Text"), Rect: rectangle, NM: str("late-reply-follow-up"), IRT: lateReply, Contents: str("Reply to late reply")
+    });
+    const updatedPdf = Buffer.from(await pdf.save());
+    const beforeDelete = await preview(updatedPdf);
+    assert.equal(beforeDelete.added, 2);
+
+    const deleted = await post("/api/reviews/events", { kind: "delete", id: thread.id });
+    assert.deepEqual(deleted.threads.map((entry) => entry.id), [other.selected]);
+    const afterImport = await post("/api/reviews/import", { token: beforeDelete.token });
+    assert.equal(afterImport.imported, 0);
+    assert.deepEqual((await request("/api/reviews").then((response) => response.json())).threads.map((entry) => entry.id), [other.selected]);
+    assert.equal((await preview(updatedPdf)).added, 0);
+    const updatedChecklist = await request("/api/reviews/replies").then((response) => response.text());
+    assert.match(updatedChecklist, /保留这条独立批注/);
+    assert.doesNotMatch(updatedChecklist, /Explain the timing reference|已澄清时间参考/);
+    assert.equal(reviewHash(await fs.readFile(reviewedPath)), reviewHash(reviewed));
     assert.equal(await fs.readFile(method, "utf8"), newSource);
   } finally {
     await stopServer();

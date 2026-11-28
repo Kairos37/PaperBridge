@@ -205,6 +205,11 @@ export function mountReviewCenter({ api, project, beforeWrite, openPanel, locate
         method: "POST", body: JSON.stringify({ author: me(), ...event })
       });
       if (requested !== project()) return null;
+      if (event.kind === "delete") {
+        if (selected === event.id) selected = "";
+        if (locating === event.id) locating = "";
+        replyDrafts.delete(event.id);
+      }
       apply(result);
       return result;
     } finally { writing = false; }
@@ -289,6 +294,14 @@ export function mountReviewCenter({ api, project, beforeWrite, openPanel, locate
         }, { icon: "map-pin" }));
       }
     }
+    tools.append(button("删除批注", async (event) => {
+      if (writing || !window.confirm("删除这条批注及其回复？")) return;
+      const control = event.currentTarget;
+      control.disabled = true;
+      const result = await safeChange({ kind: "delete", id: item.id });
+      if (result) notify("批注已删除。", "success");
+      else control.disabled = false;
+    }, { icon: "trash-2", className: "review-action danger" }));
     article.append(tools);
     const composer = node("form", "review-reply-form");
     const input = node("textarea");
@@ -523,7 +536,7 @@ export function mountReviewCenter({ api, project, beforeWrite, openPanel, locate
       if (control) {
         control.title = threads.length ? threads.length + " 条批注" : "给本段添加批注";
         control.setAttribute("aria-label", control.title);
-        control.setAttribute("aria-expanded", String(inlineOpen.has(id)));
+        control.setAttribute("aria-expanded", String(threads.length > 0 && inlineOpen.has(id)));
         control.querySelector("span").textContent = threads.length ? String(threads.length) : "";
         control.classList.toggle("has-reviews", Boolean(threads.length));
       }

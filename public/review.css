@@ -135,6 +135,7 @@ body:has(.workspace.references-open[data-mode="source"]) .topbar .preview-toolba
   color: var(--review-ink); padding: 3px 4px; min-height: 25px; font-size: 12px; white-space: nowrap; cursor: pointer;
 }
 .review-action:hover { background: var(--review-selected); color: var(--green); }
+.review-action.danger { color: var(--review-danger); }
 .review-action svg, .review-center .button svg { width: 14px; height: 14px; stroke-width: 1.5; flex: 0 0 auto; }
 .review-warning-list { padding: 0 0 4px; }
 .review-warning-list:empty { display: none; }
