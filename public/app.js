@@ -58,7 +58,7 @@ const FAST_PREVIEW_PROSE_ENVS = new Set([
   "proof", "theorem", "lemma", "proposition", "corollary", "definition", "example", "remark", "abstract"
 ]);
 
-import { describeDraftDiff, readingFragment, readingSource, renderDisplayFormula } from "./translation-reading.js";
+import { describeDraftDiff, pairedCitationPlacement, readingFragment, readingSource, renderDisplayFormula } from "./translation-reading.js";
 import { belongsToTranslationSection, summarizeTranslationSections } from "./translation-outline.js";
 
 const state = {
@@ -3061,12 +3061,58 @@ function textareaCaretOffsetFromPoint(textarea, clientX, clientY) {
   }
 }
 
+function latexCitationAt(value, key, offset) {
+  const previous = value[offset - 1];
+  const glue = previous && !/[\s~([{]/.test(previous) ? "~" : "";
+  return `${glue}\\cite{${key}}`;
+}
+
+function chooseEnglishCitationOffset(value) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "paragraph-dialog";
+  dialog.setAttribute("aria-labelledby", "englishCitationTitle");
+  dialog.innerHTML = `
+    <form method="dialog" class="paragraph-form">
+      <div class="dialog-header"><h2 id="englishCitationTitle">在英文中定位引用</h2></div>
+      <div class="paragraph-dialog-body">
+        <label class="field">
+          <span>中英文断句不同，请在对应的英文位置放置光标。</span>
+          <textarea class="paragraph-textarea" aria-label="英文 LaTeX" readonly autofocus spellcheck="false"></textarea>
+        </label>
+      </div>
+      <div class="dialog-actions">
+        <button class="button secondary" value="cancel">取消</button>
+        <button class="button primary" value="insert" disabled>插入并保存</button>
+      </div>
+    </form>`;
+  const editor = dialog.querySelector("textarea");
+  const submit = dialog.querySelector('[value="insert"]');
+  editor.value = value;
+  editor.setSelectionRange(0, 0);
+  const enableInsert = () => { submit.disabled = false; };
+  editor.addEventListener("click", enableInsert);
+  editor.addEventListener("keyup", (event) => {
+    if (event.key.startsWith("Arrow") || ["Home", "End"].includes(event.key)) enableInsert();
+  });
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      const offset = dialog.returnValue === "insert" ? editor.selectionEnd : null;
+      dialog.remove();
+      resolve(offset);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 function insertCitationIntoTarget(target, key, start, end = start) {
   const insertionPoint = Math.min(target.value.length, Math.max(start, end));
+  if (target.insertPairedCitation) {
+    void target.insertPairedCitation(key, insertionPoint);
+    return;
+  }
   target.activateCitationEditor?.();
-  const before = target.value.slice(0, insertionPoint);
-  const glue = before && !/[\s~([{]$/.test(before) ? "~" : "";
-  const citation = `${glue}\\cite{${key}}`;
+  const citation = latexCitationAt(target.value, key, insertionPoint);
   target.setRangeText(citation, insertionPoint, insertionPoint, "end");
   target.dispatchEvent(new Event("input", { bubbles: true }));
   target.focus();
@@ -5486,6 +5532,7 @@ function bindSegmentReading(row, editor, placeholder) {
     reader.replaceChildren(readingFragment(editor.value));
     updatePlaceholder();
     bindChips();
+    if (!surface.hidden) highlight();
   };
   const highlight = () => {
     syntax.innerHTML = latexSourceHighlightHtml(editor.value, []);
@@ -5785,6 +5832,8 @@ function createSegmentRow(segment) {
   applySegmentTranslationState(row, segment);
   let englishSaveInFlight = false;
   let englishSavePending = false;
+  let pendingCitation = null;
+  const chineseSaves = new Set();
   const latestSourceHash = () => row.dataset.segmentSourceHash || segment.sourceHash;
   const markEnglishChanged = (message = "英文待保存") => {
     english.classList.add("changed");
@@ -5862,21 +5911,29 @@ function createSegmentRow(segment) {
     status.textContent = "需重译";
     status.className = "segment-status english-changed";
     if (elements.segmentList.classList.contains("missing-project-source") && state.currentFile === segment.file) return;
+    if (pendingCitation) {
+      pendingCitation.pendingEnglish = true;
+      englishSavePending = englishSaveInFlight;
+      scheduleEnglishAutosave();
+      return;
+    }
     const key = segmentChineseSaveTimerKey(segment);
     window.clearTimeout(state.saveTimers.get(key));
     state.saveTimers.set(key, window.setTimeout(async () => {
       state.saveTimers.delete(key);
       const requestedChinese = chinese.value;
+      const write = api("/api/segment/chinese", {
+        method: "POST",
+        body: JSON.stringify({
+          file: segment.file,
+          index: segment.index,
+          sourceHash: latestSourceHash(),
+          chinese: requestedChinese
+        })
+      });
+      chineseSaves.add(write);
       try {
-        const saved = await api("/api/segment/chinese", {
-          method: "POST",
-          body: JSON.stringify({
-            file: segment.file,
-            index: segment.index,
-            sourceHash: latestSourceHash(),
-            chinese: requestedChinese
-          })
-        });
+        const saved = await write;
         if (!saved.stale) {
           if (chinese.value === requestedChinese) chinese.classList.remove("changed");
           segment.chinese = requestedChinese;
@@ -5891,6 +5948,8 @@ function createSegmentRow(segment) {
         }
       } catch (error) {
         toast(error.message, "error");
+      } finally {
+        chineseSaves.delete(write);
       }
     }, 700));
   });
@@ -5943,6 +6002,7 @@ function createSegmentRow(segment) {
     updateHeaderSaveState("dirty");
     fitSegmentRow(row);
     markEnglishChanged("英文待自动保存");
+    if (pendingCitation) pendingCitation.pendingEnglish = true;
     englishSavePending = englishSaveInFlight;
     scheduleEnglishAutosave();
   });
@@ -5973,12 +6033,16 @@ function createSegmentRow(segment) {
 
     const deferCompile = true;
     const requestedEnglish = english.value;
+    const requestedChinese = chinese.value;
+    const citation = pendingCitation;
+    const pendingEnglish = citation?.pendingEnglish === true;
     let saved = false;
     englishSaveInFlight = true;
     setBusy(saveEnglishButton, true);
     status.textContent = automatic ? "英文自动保存中..." : "英文保存中...";
     status.className = "segment-status pending";
     try {
+      if (citation && chineseSaves.size) await Promise.allSettled(chineseSaves);
       const result = await api("/api/segment/english", {
         method: "POST",
         body: JSON.stringify({
@@ -5986,12 +6050,13 @@ function createSegmentRow(segment) {
           index: segment.index,
           sourceHash: latestSourceHash(),
           english: requestedEnglish,
-          chinese: chinese.value,
+          chinese: requestedChinese,
+          ...(pendingEnglish ? { pendingEnglish } : {}),
           deferCompile,
           force
         })
       });
-      state.currentDocument = result.document;
+      if (state.currentFile === result.document.file) state.currentDocument = result.document;
       const nextSegment = refreshSegmentSnapshot(result.document);
       await refreshLoadedSourceFromDisk(result.document.file);
       updateBuild(result.build);
@@ -6004,6 +6069,11 @@ function createSegmentRow(segment) {
       } else {
         englishSavePending = true;
         markEnglishChanged("英文待继续保存");
+      }
+      if (citation && pendingCitation === citation && chinese.value === requestedChinese && english.value === requestedEnglish) {
+        pendingCitation = null;
+        chinese.classList.remove("changed");
+        toast(`引用 \\cite{${citation.key}} 已同步并写入 TeX。`, "success");
       }
       if (!automatic && result.build && !result.build.skipped) {
         toast(result.build.success ? "英文修改已写入 TeX，PDF 已更新。" : "英文修改已写入 TeX，但编译仍有错误。", result.build.success ? "success" : "error");
@@ -6024,6 +6094,53 @@ function createSegmentRow(segment) {
     }
     return saved;
   }
+
+  const insertPairedCitation = async (key, chineseOffset) => {
+    const originalChinese = chinese.value;
+    const originalEnglish = english.value;
+    let placement = pairedCitationPlacement(originalChinese, originalEnglish, chineseOffset, key);
+    if (placement.englishOffset === null) {
+      const chosen = await chooseEnglishCitationOffset(originalEnglish);
+      if (chosen === null) return;
+      placement = pairedCitationPlacement(originalChinese, originalEnglish, chineseOffset, key, chosen);
+    }
+    if (!row.isConnected || chinese.value !== originalChinese || english.value !== originalEnglish) {
+      toast("段落内容已更新，请重新插入引用。", "warning");
+      return;
+    }
+    if (placement.chineseCitesKey && placement.englishCitesKey) {
+      toast("这两句已引用该文献。", "success");
+      return;
+    }
+    pendingCitation = {
+      key,
+      pendingEnglish: Boolean(pendingCitation?.pendingEnglish) || segment.translationStatus !== "synced" ||
+        (!pendingCitation && (originalChinese !== (segment.chinese || "") || originalEnglish !== segment.english))
+    };
+    clearSegmentSaveTimers(segment);
+    let caret = chineseOffset;
+    if (!placement.chineseCitesKey) {
+      const offset = placement.chineseOffset;
+      chinese.setRangeText(latexCitationAt(originalChinese, key, offset), offset, offset, "end");
+      caret = chinese.selectionEnd;
+      chineseReading.render();
+    }
+    if (!placement.englishCitesKey) {
+      const offset = placement.englishOffset;
+      english.setRangeText(latexCitationAt(originalEnglish, key, offset), offset, offset, "end");
+      englishReading.render();
+    }
+    chinese.classList.add("changed");
+    markEnglishChanged("引用待保存");
+    updateHeaderSaveState("dirty");
+    fitSegmentRow(row);
+    const target = sourceOpen ? chinese : chineseReading.reader;
+    target.focus({ preventScroll: true });
+    target.setSelectionRange(caret, caret);
+    rememberCitationTarget(target);
+    await saveEnglish(false, { automatic: true });
+  };
+  chinese.insertPairedCitation = chineseReading.reader.insertPairedCitation = insertPairedCitation;
 
   saveEnglishButton.addEventListener("click", () => saveEnglish(false));
   addParagraphButton.addEventListener("click", () => openParagraphDialog(segment));

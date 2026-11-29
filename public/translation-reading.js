@@ -1,4 +1,62 @@
+import { findCitationCommands } from "./reference-data.js";
+
 const inlineToken = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\n\\])+\$|\\(?:[A-Za-z]*cite[A-Za-z]*|(?:eq|auto|c|C|page)?ref)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{[^{}]*\}|\\(?:textbf|textit|emph|texttt|url)\{[^{}]*\}|\\(?:label|index)\{[^{}]*\}|\\[%&#_$]|~/gi;
+
+const sentenceSegmenters = {
+  zh: new Intl.Segmenter("zh", { granularity: "sentence" }),
+  en: new Intl.Segmenter("en", { granularity: "sentence" })
+};
+
+function citationSentences(source, language) {
+  // Preserve the offsets into the original LaTeX while hiding punctuation inside tokens.
+  const prose = source
+    .replace(inlineToken, (token) => (token === "~" || /^\\(?:label|index)\b/i.test(token) ? " " : "x").repeat(token.length))
+    .replace(/(?<!\\)(?:\\\\)*%[^\n]*/g, (comment) => " ".repeat(comment.length))
+    .replace(/\b(?:e\.g\.|i\.e\.|et al\.|(?:Figs?|Eqs?|Secs?|Refs?|vs|cf|pp|Dr|No)\.)/gi, (abbreviation) => abbreviation.replaceAll(".", "x"));
+  return Array.from(sentenceSegmenters[language].segment(prose), ({ segment, index }) => {
+    const sentence = segment.trimEnd();
+    const punctuation = /[.!?。！？]+["'”’）)\]]*$/.exec(sentence);
+    return { start: index, end: index + sentence.length, insertion: index + (punctuation?.index ?? sentence.length) };
+  }).filter(({ start, end }) => end > start);
+}
+
+function citationSentenceIndex(sentences, offset) {
+  const index = sentences.findIndex(({ end }) => offset <= end);
+  return index === -1 ? sentences.length - 1 : index;
+}
+
+function sentenceCites(source, sentence, key) {
+  if (!sentence) return false;
+  return findCitationCommands(source.slice(sentence.start, sentence.end)).some((match) =>
+    match[1].split(",").some((item) => item.trim() === key)
+  );
+}
+
+function outsideInlineToken(source, offset) {
+  for (const match of source.matchAll(inlineToken)) {
+    if (match.index >= offset) break;
+    const end = match.index + match[0].length;
+    if (offset < end) return end;
+  }
+  return offset;
+}
+
+export function pairedCitationPlacement(chinese, english, offset, key, manualEnglishOffset = null) {
+  const chineseSentences = citationSentences(chinese, "zh");
+  const englishSentences = citationSentences(english, "en");
+  const index = citationSentenceIndex(chineseSentences, offset);
+  const chineseSentence = chineseSentences[index];
+  let englishIndex = chineseSentences.length === englishSentences.length ? index : -1;
+  if (manualEnglishOffset !== null) englishIndex = citationSentenceIndex(englishSentences, manualEnglishOffset);
+  const englishSentence = englishSentences[englishIndex];
+  const englishOffset = manualEnglishOffset ?? englishSentence?.insertion ?? null;
+  return {
+    chineseCitesKey: sentenceCites(chinese, chineseSentence, key),
+    chineseOffset: outsideInlineToken(chinese, Math.min(offset, chineseSentence?.insertion ?? offset)),
+    englishCitesKey: sentenceCites(english, englishSentence, key),
+    englishOffset: englishOffset === null ? null : outsideInlineToken(english, englishOffset)
+  };
+}
 
 function formula(text, displayMode = false) {
   const span = document.createElement("span");

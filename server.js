@@ -4525,7 +4525,7 @@ app.post("/api/segment/english", undoRoute("修改英文 LaTeX", async (req, res
   const updated = await replaceSegmentQueued(req.body.file, segment.index, req.body.sourceHash, nextEnglish);
   const nextSegment = updated.segment;
   if (req.body.chinese) {
-    await storeChinese({ ...nextSegment, file: req.body.file }, req.body.chinese, nextSegment.sourceHash, false);
+    await storeChinese({ ...nextSegment, file: req.body.file }, req.body.chinese, nextSegment.sourceHash, req.body.pendingEnglish === true);
   }
   res.json({
     document: await getDocumentPayload(req.body.file),

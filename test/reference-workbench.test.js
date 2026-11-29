@@ -3,7 +3,28 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pairedCitationPlacement } from "../public/translation-reading.js";
 import { startServer, stopServer } from "../server.js";
+
+test("a Chinese drop maps to the matching English sentence and recognizes an existing citation", () => {
+  const chinese = String.raw`第一句包含 \(f(x.y)\)。第二句的延迟为 3.5 ms。第三句。`;
+  const english = String.raw`The first uses \(f(x.y)\). Fig.~\ref{fig.latency} shows a delay of 3.5 ms. The last is independent.\label{par.result}`;
+  const drop = chinese.indexOf("第三句");
+  const placement = pairedCitationPlacement(chinese, english, drop, "paper.2025");
+  assert.equal(placement.chineseOffset, drop - 1);
+  assert.equal(placement.englishOffset, english.indexOf("ms. The") + 2);
+  const formula = pairedCitationPlacement(chinese, english, chinese.indexOf("x.y"), "paper.2025", english.indexOf("x.y"));
+  assert.equal(formula.chineseOffset, chinese.indexOf("\\)") + 2);
+  assert.equal(formula.englishOffset, english.indexOf("\\)") + 2);
+
+  const cited = String.raw`The first uses \(f(x.y)\). Fig.~\ref{fig.latency} shows a delay of 3.5 ms~\citep[see]{other,paper.2025}. The last is independent.`;
+  assert.equal(pairedCitationPlacement(chinese, cited, drop, "paper.2025").englishCitesKey, true);
+  assert.equal(pairedCitationPlacement(chinese, cited, chinese.indexOf("包含"), "paper.2025").englishCitesKey, false);
+
+  const shorterEnglish = "These measurements are independent of the operating system.";
+  assert.equal(pairedCitationPlacement(chinese, shorterEnglish, drop, "paper.2025").englishOffset, null);
+  assert.equal(pairedCitationPlacement(chinese, shorterEnglish, drop, "paper.2025", 18).englishOffset, 18);
+});
 
 test("reference workbench opens on the left without replacing the editor or PDF and supports citation drag-and-drop", async () => {
   const appSource = await fs.readFile(new URL("../public/app.js", import.meta.url), "utf8");
